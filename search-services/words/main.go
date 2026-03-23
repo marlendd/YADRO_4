@@ -3,8 +3,9 @@ package main
 import (
 	"context"
 	"flag"
-	"log"
+	"log/slog"
 	"net"
+	"os"
 
 	"github.com/ilyakaznacheev/cleanenv"
 	"google.golang.org/grpc"
@@ -13,37 +14,54 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 	wordspb "yadro.com/course/proto/words"
+	"yadro.com/course/words/words"
 )
+
+type Config struct {
+	GRPCPort string `yaml:"grpc_port" env:"WORDS_ADDRESS" env-default:"28082"`
+}
 
 type server struct {
 	wordspb.UnimplementedWordsServer
 }
 
-func (s *server) Ping(_ context.Context, _ *emptypb.Empty) (*emptypb.Empty, error) {
+const maxPhraseLen = 4096
+
+func (s *server) Ping(_ context.Context, in *emptypb.Empty) (*emptypb.Empty, error) {
 	return nil, nil
 }
 
 func (s *server) Norm(_ context.Context, in *wordspb.WordsRequest) (*wordspb.WordsReply, error) {
-	return nil, status.Error(codes.Internal, "implement me")
-}
+	if len(in.GetPhrase()) > maxPhraseLen {
+        return nil, status.Error(codes.ResourceExhausted, "message size exceeds 4 KiB")
+    }
 
-type Config struct {
-	Address string `yaml:"words_address" env:"WORDS_ADDRESS" env-default:"80"`
+    normalized := words.Norm(in.GetPhrase())
+
+    return &wordspb.WordsReply{Words: normalized}, nil
 }
 
 func main() {
-	var configPath string
-	flag.StringVar(&configPath, "config", "config.yaml", "server configuration file")
+	cfgPath := flag.String("config", "config.yaml", "path to config file")
 	flag.Parse()
 
 	var cfg Config
-	if err := cleanenv.ReadConfig(configPath, &cfg); err != nil {
-		panic(err)
+	if err := cleanenv.ReadConfig(*cfgPath, &cfg); err != nil {
+		if os.IsNotExist(err) {
+			if err := cleanenv.ReadEnv(&cfg); err != nil {
+				slog.Error("failed to read env", "error", err)
+				os.Exit(1)
+			} 
+		} else {
+			slog.Error("failed to read config", "error", err)
+			os.Exit(1)
+		}
 	}
 
-	listener, err := net.Listen("tcp", cfg.Address)
+	listener, err := net.Listen("tcp", cfg.GRPCPort)
 	if err != nil {
-		log.Fatalf("failed to listen: %v", err)
+		slog.Error("failed to listen", "error", err)
+		os.Exit(1)
 	}
 
 	s := grpc.NewServer()
@@ -51,6 +69,7 @@ func main() {
 	reflection.Register(s)
 
 	if err := s.Serve(listener); err != nil {
-		log.Fatalf("failed to serve: %v", err)
+		slog.Error("failed to serve", "error", err)
+		os.Exit(1)
 	}
 }

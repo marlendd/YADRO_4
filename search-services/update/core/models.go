@@ -25,7 +25,7 @@ type Comics struct {
 }
 
 type XKCDInfo struct {
-	ID          int
+	ID          int 
 	URL         string
 	Title       string
 	Description string

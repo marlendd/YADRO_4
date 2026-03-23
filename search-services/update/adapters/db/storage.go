@@ -2,11 +2,10 @@ package db
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 	"yadro.com/course/update/core"
 )
 
@@ -30,17 +29,42 @@ func New(log *slog.Logger, address string) (*DB, error) {
 }
 
 func (db *DB) Add(ctx context.Context, comics core.Comics) error {
-	return nil
+	query := `INSERT INTO comics VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`
+	_, err := db.conn.Exec(query, comics.ID, comics.URL, pq.Array(comics.Words))
+	return err
 }
 
 func (db *DB) Stats(ctx context.Context) (core.DBStats, error) {
-	return core.DBStats{}, errors.New("implement me")
+	var stats core.DBStats
+
+	queries := []struct {
+		q string
+		dst *int
+	} {
+		{`SELECT COALESCE(SUM(array_length(words, 1)), 0) FROM comics`, &stats.WordsTotal},
+		{`SELECT COUNT(DISTINCT word) FROM comics, unnest(words) AS word`, &stats.WordsUnique},
+		{`SELECT COUNT(id) FROM comics`, &stats.ComicsFetched},
+	}
+
+	for _, query := range queries {
+		if err := db.conn.QueryRowContext(ctx, query.q).Scan(query.dst); err != nil {
+			return core.DBStats{}, err
+		}
+	}
+
+	return stats, nil
 }
 
 func (db *DB) IDs(ctx context.Context) ([]int, error) {
-	return nil, errors.New("implement me")
+	var ids []int
+	err := db.conn.SelectContext(ctx, &ids, `SELECT id FROM comics`)
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 func (db *DB) Drop(ctx context.Context) error {
-	return errors.New("implement me")
+	_, err := db.conn.ExecContext(ctx, `DELETE FROM comics`)
+	return err
 }

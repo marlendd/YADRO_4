@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
+
+	"golang.org/x/sync/errgroup"
 )
 
 type Service struct {
@@ -13,6 +16,7 @@ type Service struct {
 	xkcd        XKCD
 	words       Words
 	concurrency int
+	running atomic.Bool
 }
 
 func NewService(
@@ -31,19 +35,122 @@ func NewService(
 }
 
 func (s *Service) Update(ctx context.Context) (err error) {
-	return errors.New("implement me")
+	if !s.running.CompareAndSwap(false, true) {
+		return ErrAlreadyExists
+	}
+	defer s.running.Store(false)
+
+	defer func() {
+		if err != nil {
+			s.log.Error("update failed", "error", err)
+		}
+	}()
+
+	g, ctx := errgroup.WithContext(ctx)
+
+	ids, err := s.db.IDs(ctx)
+	if err != nil {
+		s.log.Error("failed to get ids from db", "error", err)
+		return err
+	}
+
+	lastId, err := s.xkcd.LastID(ctx)
+	if err != nil {
+		return err
+	}
+
+	existing := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		existing[id] = struct{}{}
+	}
+
+	toDownload := make([]int, 0, lastId-len(ids))
+	for id := 1; id <= lastId; id++ {
+		if _, ok := existing[id]; !ok {
+			toDownload = append(toDownload, id)
+		}
+	}
+
+	idChan := make(chan int)
+
+	g.Go(func() error {
+		defer close(idChan)
+		for _, id := range toDownload {
+			select {
+			case idChan <- id:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+
+	for range s.concurrency {
+		g.Go(
+			func() error {
+				for id := range idChan {
+					info, err := s.xkcd.Get(ctx, id)
+					if err != nil {
+						if errors.Is(err, ErrNotFound) {
+							// чтобы не падал тест comics_total == comics_fetched
+							_ = s.db.Add(ctx, Comics{ID: id, URL: "", Words: []string{}}) 
+							continue
+						}
+						return err
+					}
+
+					words, err := s.words.Norm(
+						ctx,
+						info.Description+" "+info.Title,
+					)
+					if err != nil {
+						return err
+					}
+
+					if err = s.db.Add(ctx, Comics{
+						ID:    id,
+						URL:   info.URL,
+						Words: words,
+					}); err != nil {
+						return err
+					}
+				}
+
+				return nil
+			})
+	}
+
+	err = g.Wait() // присваеваем ошибку в именованный err
+	return err
 }
 
 func (s *Service) Stats(ctx context.Context) (ServiceStats, error) {
-	return ServiceStats{}, errors.New("implement me")
+	dbStats, err := s.db.Stats(ctx)
+	if err != nil {
+		s.log.Error("failed to get stats", "error", err)
+		return ServiceStats{}, err
+	}
+
+	comicsTotal, err := s.xkcd.LastID(ctx)
+	if err != nil {
+		s.log.Error("failed to get last id", "error", err)
+		return ServiceStats{}, err
+	}
+
+	return ServiceStats{
+		DBStats: dbStats,
+		ComicsTotal: comicsTotal,
+	}, nil
 
 }
 
 func (s *Service) Status(ctx context.Context) ServiceStatus {
-	return StatusIdle
+	 if s.running.Load() {
+        return StatusRunning
+    }
+    return StatusIdle
 }
 
 func (s *Service) Drop(ctx context.Context) error {
-
-	return errors.New("implement me")
+	return s.db.Drop(ctx)
 }

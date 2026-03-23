@@ -2,12 +2,14 @@ package words
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	wordspb "yadro.com/course/proto/words"
+	"yadro.com/course/update/core"
 )
 
 type Client struct {
@@ -18,6 +20,7 @@ type Client struct {
 func NewClient(address string, log *slog.Logger) (*Client, error) {
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
+		log.Error("failed to connect to grpc", "error", err)
 		return nil, err
 	}
 	return &Client{
@@ -27,7 +30,16 @@ func NewClient(address string, log *slog.Logger) (*Client, error) {
 }
 
 func (c Client) Norm(ctx context.Context, phrase string) ([]string, error) {
-	return nil, errors.New("implement me")
+	reply, err := c.client.Norm(ctx, &wordspb.WordsRequest{Phrase: phrase})
+
+	if err != nil {
+		if status.Code(err) == codes.ResourceExhausted {
+			return nil, core.ErrBadArguments
+		}
+		return nil, err
+	}
+
+	return reply.Words, nil
 }
 
 func (c Client) Ping(ctx context.Context) error {
