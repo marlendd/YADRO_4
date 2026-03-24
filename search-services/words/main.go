@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -59,10 +60,16 @@ func main() {
 		}
 	}
 
+	if err := run(cfg); err != nil {
+		slog.Error("served failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(cfg Config) error {
 	listener, err := net.Listen("tcp", cfg.GRPCPort)
 	if err != nil {
-		slog.Error("failed to listen", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to listen: %v", err)
 	}
 
 	s := grpc.NewServer()
@@ -79,7 +86,8 @@ func main() {
 	}()
 	
 	if err := s.Serve(listener); err != nil {
-		slog.Error("failed to serve", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to serve: %v", err)
 	}
+	
+	return nil
 }
