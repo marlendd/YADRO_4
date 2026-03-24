@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/signal"
 
 	"github.com/ilyakaznacheev/cleanenv"
 	"google.golang.org/grpc"
@@ -68,6 +69,15 @@ func main() {
 	wordspb.RegisterWordsServer(s, &server{})
 	reflection.Register(s)
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	go func() {
+		<-ctx.Done()
+		slog.Debug("shutting down server")
+		s.GracefulStop()
+	}()
+	
 	if err := s.Serve(listener); err != nil {
 		slog.Error("failed to serve", "error", err)
 		os.Exit(1)
