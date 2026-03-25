@@ -16,7 +16,7 @@ type Service struct {
 	xkcd        XKCD
 	words       Words
 	concurrency int
-	running atomic.Bool
+	running     atomic.Bool
 }
 
 func NewService(
@@ -48,27 +48,9 @@ func (s *Service) Update(ctx context.Context) (err error) {
 
 	g, ctx := errgroup.WithContext(ctx)
 
-	ids, err := s.db.IDs(ctx)
-	if err != nil {
-		s.log.Error("failed to get ids from db", "error", err)
-		return err
-	}
-
-	lastId, err := s.xkcd.LastID(ctx)
+	toDownload, err := s.toDownloadIDs(ctx)
 	if err != nil {
 		return err
-	}
-
-	existing := make(map[int]struct{}, len(ids))
-	for _, id := range ids {
-		existing[id] = struct{}{}
-	}
-
-	toDownload := make([]int, 0, lastId-len(ids))
-	for id := 1; id <= lastId; id++ {
-		if _, ok := existing[id]; !ok {
-			toDownload = append(toDownload, id)
-		}
 	}
 
 	idChan := make(chan int)
@@ -89,29 +71,7 @@ func (s *Service) Update(ctx context.Context) (err error) {
 		g.Go(
 			func() error {
 				for id := range idChan {
-					info, err := s.xkcd.Get(ctx, id)
-					if err != nil {
-						if errors.Is(err, ErrNotFound) {
-							// чтобы не падал тест comics_total == comics_fetched
-							_ = s.db.Add(ctx, Comics{ID: id, URL: "", Words: []string{}}) 
-							continue
-						}
-						return err
-					}
-
-					words, err := s.words.Norm(
-						ctx,
-						info.Description+" "+info.Title,
-					)
-					if err != nil {
-						return err
-					}
-
-					if err = s.db.Add(ctx, Comics{
-						ID:    id,
-						URL:   info.URL,
-						Words: words,
-					}); err != nil {
+					if err := s.fetchAndStore(ctx, id); err != nil {
 						return err
 					}
 				}
@@ -138,23 +98,76 @@ func (s *Service) Stats(ctx context.Context) (ServiceStats, error) {
 	}
 
 	return ServiceStats{
-		DBStats: dbStats,
+		DBStats:     dbStats,
 		ComicsTotal: comicsTotal,
 	}, nil
 
 }
 
 func (s *Service) Status(ctx context.Context) ServiceStatus {
-	 if s.running.Load() {
-        return StatusRunning
-    }
-    return StatusIdle
+	if s.running.Load() {
+		return StatusRunning
+	}
+	return StatusIdle
 }
 
 func (s *Service) Drop(ctx context.Context) error {
 	if s.running.Load() {
 		return ErrAlreadyExists
 	}
-	
+
 	return s.db.Drop(ctx)
+}
+
+func (s *Service) toDownloadIDs(ctx context.Context) ([]int, error) {
+	ids, err := s.db.IDs(ctx)
+	if err != nil {
+		s.log.Error("failed to get ids from db", "error", err)
+		return nil, err
+	}
+
+	lastId, err := s.xkcd.LastID(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		existing[id] = struct{}{}
+	}
+
+	toDownload := make([]int, 0, lastId-len(ids))
+	for id := 1; id <= lastId; id++ {
+		if _, ok := existing[id]; !ok {
+			toDownload = append(toDownload, id)
+		}
+	}
+
+	return toDownload, nil
+}
+
+func (s *Service) fetchAndStore(ctx context.Context, id int) error {
+	info, err := s.xkcd.Get(ctx, id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			// чтобы не падал тест comics_total == comics_fetched
+			_ = s.db.Add(ctx, Comics{ID: id, URL: "", Words: []string{}})
+			return nil
+		}
+		return err
+	}
+
+	words, err := s.words.Norm(
+		ctx,
+		info.Description+" "+info.Title,
+	)
+	if err != nil {
+		return err
+	}
+
+	return s.db.Add(ctx, Comics{
+		ID:    id,
+		URL:   info.URL,
+		Words: words,
+	})
 }
