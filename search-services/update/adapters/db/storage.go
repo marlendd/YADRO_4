@@ -30,7 +30,7 @@ func New(log *slog.Logger, address string) (*DB, error) {
 
 func (db *DB) Add(ctx context.Context, comics core.Comics) error {
 	query := `INSERT INTO comics VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`
-	_, err := db.conn.Exec(query, comics.ID, comics.URL, pq.Array(comics.Words))
+	_, err := db.conn.ExecContext(ctx, query, comics.ID, comics.URL, pq.Array(comics.Words))
 	return err
 }
 
@@ -65,6 +65,6 @@ func (db *DB) IDs(ctx context.Context) ([]int, error) {
 }
 
 func (db *DB) Drop(ctx context.Context) error {
-	_, err := db.conn.ExecContext(ctx, `DELETE FROM comics`)
+	_, err := db.conn.ExecContext(ctx, `TRUNCATE TABLE comics`)
 	return err
 }

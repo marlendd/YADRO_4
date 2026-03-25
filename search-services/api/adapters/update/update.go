@@ -78,6 +78,11 @@ func (c Client) Update(ctx context.Context) error {
 }
 
 func (c Client) Drop(ctx context.Context) error {
-	_, err := c.client.Drop(ctx, &emptypb.Empty{})
-	return err
+	if _, err := c.client.Drop(ctx, &emptypb.Empty{}); err != nil {
+		if status.Code(err) == codes.FailedPrecondition {
+			return core.ErrAlreadyExists
+		}
+		return err
+	}
+	return nil
 }

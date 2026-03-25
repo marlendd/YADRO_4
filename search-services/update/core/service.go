@@ -152,5 +152,9 @@ func (s *Service) Status(ctx context.Context) ServiceStatus {
 }
 
 func (s *Service) Drop(ctx context.Context) error {
+	if s.running.Load() {
+		return ErrAlreadyExists
+	}
+	
 	return s.db.Drop(ctx)
 }

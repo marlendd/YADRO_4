@@ -100,9 +100,12 @@ func NewDropHandler(log *slog.Logger, updater core.Updater) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		err := updater.Drop(r.Context())
 		if err != nil {
+			if errors.Is(err, core.ErrAlreadyExists) {
+				log.Error("failed to drop db: update is running", "error", err)
+				http.Error(w, "failed to drop db", http.StatusConflict)
+			}
 			log.Error("failed to drop db", "error", err)
 			http.Error(w, "failed to drop db", http.StatusInternalServerError)
-			return
 		}
 	}
 }
